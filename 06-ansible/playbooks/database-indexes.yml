@@ -1,0 +1,188 @@
+---
+- name: Criar indexes para colunas usadas em WHERE, JOIN e ORDER BY
+  hosts: targets
+  become: true
+
+  vars:
+    db_name: appdb
+
+  tasks:
+    # =========================================================
+    # Indexes para tabela users
+    # =========================================================
+
+    - name: "Index users.status (WHERE: filtrar por status ativo/inativo)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_status
+          ON users (status);
+
+    - name: "Index users.username (WHERE: busca por nome de usuário)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_username
+          ON users (username);
+
+    - name: "Index users.created_at (ORDER BY: ordenação por data de criação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_created_at
+          ON users (created_at);
+
+    # =========================================================
+    # Indexes para tabela products
+    # =========================================================
+
+    - name: "Index products.category (WHERE: filtrar por categoria)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_category
+          ON products (category);
+
+    - name: "Index products.name (WHERE: busca por nome do produto)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_name
+          ON products (name);
+
+    - name: "Index products.price (ORDER BY: ordenação por preço)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_price
+          ON products (price);
+
+    - name: "Index products.created_at (ORDER BY: data de criação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_created_at
+          ON products (created_at);
+
+    # =========================================================
+    # Indexes para tabela orders
+    # =========================================================
+
+    - name: "Index orders.user_id (JOIN/WHERE: relacionamento com users)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_user_id
+          ON orders (user_id);
+
+    - name: "Index orders.product_id (JOIN/WHERE: relacionamento com products)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_product_id
+          ON orders (product_id);
+
+    - name: "Index orders.status (WHERE: filtrar por status do pedido)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_status
+          ON orders (status);
+
+    - name: "Index orders.order_date (ORDER BY/WHERE: filtro por data)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_order_date
+          ON orders (order_date);
+
+    - name: "Index composto orders(user_id, status) (WHERE: composto)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_user_id_status
+          ON orders (user_id, status);
+
+    # =========================================================
+    # Indexes para tabela audit_logs
+    # =========================================================
+
+    - name: "Index audit_logs.user_id (JOIN/WHERE: relacionamento com users)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id
+          ON audit_logs (user_id);
+
+    - name: "Index audit_logs.action (WHERE: filtrar por tipo de ação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_action
+          ON audit_logs (action);
+
+    - name: "Index composto audit_logs(entity_type, entity_id)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_entity
+          ON audit_logs (entity_type, entity_id);
+
+    - name: "Index audit_logs.created_at (ORDER BY: ordenação por data)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+          ON audit_logs (created_at);
+
+    # =========================================================
+    # Indexes para tabela payments
+    # =========================================================
+
+    - name: "Index payments.order_id (JOIN/WHERE: relacionamento com orders)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_order_id
+          ON payments (order_id);
+
+    - name: "Index payments.status (WHERE: filtrar por status do pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_status
+          ON payments (status);
+
+    - name: "Index payments.method (WHERE: filtrar por método de pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_method
+          ON payments (method);
+
+    - name: "Index payments.paid_at (ORDER BY: ordenação por data de pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_paid_at
+          ON payments (paid_at);

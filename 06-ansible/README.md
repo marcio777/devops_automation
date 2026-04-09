@@ -475,6 +475,392 @@ ansible -i hosts targets -m shell -a "id devops"
 
 
 
+## Lab Ansible 05 – Provisionar banco de dados PostgreSQL com tabelas e indexes
+
+### Objetivo:
+
+Instalar o PostgreSQL na máquina target, criar tabelas de uma aplicação e adicionar indexes para colunas usadas em WHERE, JOIN e ORDER BY
+
+---
+
+### Etapas:
+
+#### 1. Criar o playbook de setup do banco
+
+```bash
+cd ~/ansible-lab/playbooks
+nano database-setup.yaml
+```
+
+#### Conteúdo do playbook:
+
+```yaml
+---
+- name: Instalar PostgreSQL e criar estrutura do banco de dados
+  hosts: targets
+  become: true
+
+  vars:
+    db_name: appdb
+    db_user: appuser
+    db_password: "{{ vault_db_password }}"
+
+  tasks:
+    - name: Instalar PostgreSQL e dependências
+      apt:
+        name:
+          - postgresql
+          - postgresql-contrib
+          - libpq-dev
+          - python3-psycopg2
+        state: present
+        update_cache: yes
+
+    - name: Garantir que o PostgreSQL está rodando
+      systemd:
+        name: postgresql
+        enabled: yes
+        state: started
+
+    - name: Criar usuário do banco de dados
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: "{{ db_user }}"
+        password: "{{ db_password }}"
+        role_attr_flags: CREATEDB
+        state: present
+
+    - name: Criar banco de dados da aplicação
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ db_name }}"
+        owner: "{{ db_user }}"
+        encoding: UTF8
+        state: present
+
+    - name: Criar tabela users
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            username VARCHAR(100) NOT NULL,
+            email VARCHAR(255) NOT NULL UNIQUE,
+            status VARCHAR(20) DEFAULT 'active',
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela products
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS products (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            category VARCHAR(100),
+            price NUMERIC(10,2) NOT NULL,
+            stock INT DEFAULT 0,
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela orders
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS orders (
+            id SERIAL PRIMARY KEY,
+            user_id INT NOT NULL REFERENCES users(id),
+            product_id INT NOT NULL REFERENCES products(id),
+            quantity INT NOT NULL DEFAULT 1,
+            total_amount NUMERIC(10,2) NOT NULL,
+            status VARCHAR(30) DEFAULT 'pending',
+            order_date TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela audit_logs
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS audit_logs (
+            id SERIAL PRIMARY KEY,
+            user_id INT REFERENCES users(id),
+            action VARCHAR(50) NOT NULL,
+            entity_type VARCHAR(50) NOT NULL,
+            entity_id INT NOT NULL,
+            description TEXT,
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela payments
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS payments (
+            id SERIAL PRIMARY KEY,
+            order_id INT NOT NULL REFERENCES orders(id),
+            method VARCHAR(30) NOT NULL,
+            status VARCHAR(20) DEFAULT 'pending',
+            paid_at TIMESTAMP,
+            amount NUMERIC(10,2) NOT NULL
+          );
+```
+
+---
+
+#### 2. Executar o playbook de setup
+
+```bash
+cd ~/ansible-lab
+ansible-playbook -i hosts playbooks/database-setup.yaml
+```
+
+---
+
+#### 3. Criar o playbook de indexes
+
+As colunas abaixo foram identificadas como candidatas a index por serem usadas em consultas com WHERE, JOIN ou ORDER BY:
+
+| Tabela       | Coluna                    | Motivo                          |
+|--------------|---------------------------|---------------------------------|
+| users        | status                    | WHERE (filtro por status)       |
+| users        | username                  | WHERE (busca por nome)          |
+| users        | created_at                | ORDER BY (ordenação por data)   |
+| products     | category                  | WHERE (filtro por categoria)    |
+| products     | name                      | WHERE (busca por nome)          |
+| products     | price                     | ORDER BY (ordenação por preço)  |
+| products     | created_at                | ORDER BY (ordenação por data)   |
+| orders       | user_id                   | JOIN/WHERE (FK para users)      |
+| orders       | product_id                | JOIN/WHERE (FK para products)   |
+| orders       | status                    | WHERE (filtro por status)       |
+| orders       | order_date                | ORDER BY/WHERE (data do pedido) |
+| orders       | user_id, status           | WHERE (composto)                |
+| audit_logs   | user_id                   | JOIN/WHERE (FK para users)      |
+| audit_logs   | action                    | WHERE (filtro por ação)         |
+| audit_logs   | entity_type, entity_id    | WHERE (busca por entidade)      |
+| audit_logs   | created_at                | ORDER BY (ordenação por data)   |
+| payments     | order_id                  | JOIN/WHERE (FK para orders)     |
+| payments     | status                    | WHERE (filtro por status)       |
+| payments     | method                    | WHERE (filtro por método)       |
+| payments     | paid_at                   | ORDER BY (ordenação por data)   |
+
+> Nota: `users.email` já possui um index implícito por conta da constraint `UNIQUE`. As colunas `id` (PRIMARY KEY) de todas as tabelas também já possuem index automático.
+
+```bash
+cd ~/ansible-lab/playbooks
+nano database-indexes.yaml
+```
+
+#### Conteúdo do playbook:
+
+```yaml
+---
+- name: Criar indexes para colunas usadas em WHERE, JOIN e ORDER BY
+  hosts: targets
+  become: true
+
+  vars:
+    db_name: appdb
+
+  tasks:
+    # Indexes para tabela users
+    - name: "Index users.status (WHERE: filtrar por status ativo/inativo)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_status
+          ON users (status);
+
+    - name: "Index users.username (WHERE: busca por nome de usuário)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_username
+          ON users (username);
+
+    - name: "Index users.created_at (ORDER BY: ordenação por data de criação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_users_created_at
+          ON users (created_at);
+
+    # Indexes para tabela products
+    - name: "Index products.category (WHERE: filtrar por categoria)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_category
+          ON products (category);
+
+    - name: "Index products.name (WHERE: busca por nome do produto)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_name
+          ON products (name);
+
+    - name: "Index products.price (ORDER BY: ordenação por preço)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_price
+          ON products (price);
+
+    - name: "Index products.created_at (ORDER BY: ordenação por data de criação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_products_created_at
+          ON products (created_at);
+
+    # Indexes para tabela orders
+    - name: "Index orders.user_id (JOIN/WHERE: relacionamento com users)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_user_id
+          ON orders (user_id);
+
+    - name: "Index orders.product_id (JOIN/WHERE: relacionamento com products)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_product_id
+          ON orders (product_id);
+
+    - name: "Index orders.status (WHERE: filtrar por status do pedido)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_status
+          ON orders (status);
+
+    - name: "Index orders.order_date (ORDER BY/WHERE: ordenação e filtro por data)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_order_date
+          ON orders (order_date);
+
+    - name: "Index composto orders(user_id, status) (WHERE: pedidos por usuário e status)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_orders_user_id_status
+          ON orders (user_id, status);
+
+    # Indexes para tabela audit_logs
+    - name: "Index audit_logs.user_id (JOIN/WHERE: relacionamento com users)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id
+          ON audit_logs (user_id);
+
+    - name: "Index audit_logs.action (WHERE: filtrar por tipo de ação)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_action
+          ON audit_logs (action);
+
+    - name: "Index composto audit_logs(entity_type, entity_id) (WHERE: busca por entidade)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_entity
+          ON audit_logs (entity_type, entity_id);
+
+    - name: "Index audit_logs.created_at (ORDER BY: ordenação por data)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
+          ON audit_logs (created_at);
+
+    # Indexes para tabela payments
+    - name: "Index payments.order_id (JOIN/WHERE: relacionamento com orders)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_order_id
+          ON payments (order_id);
+
+    - name: "Index payments.status (WHERE: filtrar por status do pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_status
+          ON payments (status);
+
+    - name: "Index payments.method (WHERE: filtrar por método de pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_method
+          ON payments (method);
+
+    - name: "Index payments.paid_at (ORDER BY: ordenação por data de pagamento)"
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: >
+          CREATE INDEX IF NOT EXISTS idx_payments_paid_at
+          ON payments (paid_at);
+```
+
+---
+
+#### 4. Executar o playbook de indexes
+
+```bash
+cd ~/ansible-lab
+ansible-playbook -i hosts playbooks/database-indexes.yaml
+```
+
+---
+
+#### 5. Validar os indexes criados
+
+```bash
+ansible -i hosts targets -m shell -a "sudo -u postgres psql -d appdb -c \"\\di\""
+```
+
+---
+
+### Resultado esperado:
+
+* PostgreSQL instalado e configurado na VM target
+* Banco `appdb` criado com usuário `appuser`
+* Tabelas `users`, `products`, `orders`, `audit_logs` e `payments` criadas
+* 20 indexes criados para otimizar consultas com WHERE, JOIN e ORDER BY
+* Playbooks idempotentes (podem ser executados múltiplas vezes sem erro)
+
+
 ## 💣 Lab Final – Destruir o ambiente Ansible no Azure
 
 ### 🌟 Objetivo:

@@ -1,0 +1,113 @@
+---
+- name: Instalar PostgreSQL e criar estrutura do banco de dados
+  hosts: targets
+  become: true
+
+  vars:
+    db_name: appdb
+    db_user: appuser
+    db_password: "{{ vault_db_password }}"
+
+  tasks:
+    - name: Instalar PostgreSQL e dependências
+      apt:
+        name:
+          - postgresql
+          - postgresql-contrib
+          - libpq-dev
+          - python3-psycopg2
+        state: present
+        update_cache: yes
+
+    - name: Garantir que o PostgreSQL está rodando
+      systemd:
+        name: postgresql
+        enabled: yes
+        state: started
+
+    - name: Criar usuário do banco de dados
+      become_user: postgres
+      community.postgresql.postgresql_user:
+        name: "{{ db_user }}"
+        password: "{{ db_password }}"
+        role_attr_flags: CREATEDB
+        state: present
+
+    - name: Criar banco de dados da aplicação
+      become_user: postgres
+      community.postgresql.postgresql_db:
+        name: "{{ db_name }}"
+        owner: "{{ db_user }}"
+        encoding: UTF8
+        state: present
+
+    - name: Criar tabela users
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            username VARCHAR(100) NOT NULL,
+            email VARCHAR(255) NOT NULL UNIQUE,
+            status VARCHAR(20) DEFAULT 'active',
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela products
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS products (
+            id SERIAL PRIMARY KEY,
+            name VARCHAR(200) NOT NULL,
+            category VARCHAR(100),
+            price NUMERIC(10,2) NOT NULL,
+            stock INT DEFAULT 0,
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela orders
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS orders (
+            id SERIAL PRIMARY KEY,
+            user_id INT NOT NULL REFERENCES users(id),
+            product_id INT NOT NULL REFERENCES products(id),
+            quantity INT NOT NULL DEFAULT 1,
+            total_amount NUMERIC(10,2) NOT NULL,
+            status VARCHAR(30) DEFAULT 'pending',
+            order_date TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela audit_logs
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS audit_logs (
+            id SERIAL PRIMARY KEY,
+            user_id INT REFERENCES users(id),
+            action VARCHAR(50) NOT NULL,
+            entity_type VARCHAR(50) NOT NULL,
+            entity_id INT NOT NULL,
+            description TEXT,
+            created_at TIMESTAMP DEFAULT NOW()
+          );
+
+    - name: Criar tabela payments
+      become_user: postgres
+      community.postgresql.postgresql_query:
+        db: "{{ db_name }}"
+        query: |
+          CREATE TABLE IF NOT EXISTS payments (
+            id SERIAL PRIMARY KEY,
+            order_id INT NOT NULL REFERENCES orders(id),
+            method VARCHAR(30) NOT NULL,
+            status VARCHAR(20) DEFAULT 'pending',
+            paid_at TIMESTAMP,
+            amount NUMERIC(10,2) NOT NULL
+          );
